@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bug Tracker</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>🐞 Bug Tracker</h1>
+    <button id="new-bug-button" data-testid="new-bug-button" class="btn btn-primary">+ Novo bug</button>
+  </header>
+
+  <main class="layout">
+    <section class="panel list-panel">
+      <div class="filters">
+        <input
+          type="search"
+          id="search-input"
+          data-testid="search-input"
+          placeholder="Buscar por título ou descrição..."
+        />
+        <select id="filter-status" data-testid="filter-status" aria-label="Filtrar por status">
+          <option value="">Status: todos</option>
+          <option value="aberto">Aberto</option>
+          <option value="em_correcao">Em correção</option>
+          <option value="retestar">Retestar</option>
+          <option value="fechado">Fechado</option>
+        </select>
+        <select id="filter-severity" data-testid="filter-severity" aria-label="Filtrar por severidade">
+          <option value="">Severidade: todas</option>
+          <option value="baixa">Baixa</option>
+          <option value="media">Média</option>
+          <option value="alta">Alta</option>
+          <option value="critica">Crítica</option>
+        </select>
+        <select id="filter-priority" data-testid="filter-priority" aria-label="Filtrar por prioridade">
+          <option value="">Prioridade: todas</option>
+          <option value="baixa">Baixa</option>
+          <option value="media">Média</option>
+          <option value="alta">Alta</option>
+        </select>
+        <select id="filter-environment" data-testid="filter-environment" aria-label="Filtrar por ambiente">
+          <option value="">Ambiente: todos</option>
+          <option value="desenvolvimento">Desenvolvimento</option>
+          <option value="homologacao">Homologação</option>
+          <option value="producao">Produção</option>
+        </select>
+        <select id="filter-assignee" data-testid="filter-assignee" aria-label="Filtrar por responsável">
+          <option value="">Responsável: todos</option>
+        </select>
+        <button id="clear-filters" data-testid="clear-filters" class="btn">Limpar filtros</button>
+      </div>
+
+      <p id="bug-count" data-testid="bug-count" class="bug-count"></p>
+      <ul id="bug-list" data-testid="bug-list" class="bug-list"></ul>
+      <p id="empty-state" data-testid="empty-state" class="empty-state" hidden>
+        Nenhum bug encontrado com esses filtros.
+      </p>
+    </section>
+
+    <section class="panel detail-panel" id="detail-panel" data-testid="detail-panel" hidden>
+      <div class="detail-header">
+        <h2 id="detail-title" data-testid="detail-title"></h2>
+        <span id="detail-status" data-testid="detail-status" class="badge"></span>
+      </div>
+
+      <dl class="detail-fields">
+        <div><dt>Descrição</dt><dd id="detail-description" data-testid="detail-description"></dd></div>
+        <div><dt>Severidade</dt><dd id="detail-severity" data-testid="detail-severity"></dd></div>
+        <div><dt>Prioridade</dt><dd id="detail-priority" data-testid="detail-priority"></dd></div>
+        <div><dt>Ambiente</dt><dd id="detail-environment" data-testid="detail-environment"></dd></div>
+        <div><dt>Responsável</dt><dd id="detail-assignee" data-testid="detail-assignee"></dd></div>
+        <div><dt>Evidências</dt><dd id="detail-evidence" data-testid="detail-evidence"></dd></div>
+      </dl>
+
+      <div class="status-actions">
+        <h3>Mudar status</h3>
+        <div id="status-buttons" data-testid="status-buttons" class="status-buttons"></div>
+        <p id="status-final" class="muted" hidden>Este bug está fechado e não aceita novas transições.</p>
+      </div>
+
+      <button id="edit-bug-button" data-testid="edit-bug-button" class="btn">Editar bug</button>
+
+      <div class="history">
+        <h3>Histórico de alterações</h3>
+        <ol id="history-list" data-testid="history-list" class="history-list"></ol>
+      </div>
+    </section>
+  </main>
+
+  <div id="form-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2 id="form-title">Novo bug</h2>
+      <form id="bug-form" data-testid="bug-form">
+        <label>
+          Título *
+          <input type="text" id="bug-title-input" data-testid="bug-title-input" required maxlength="200" />
+        </label>
+        <label>
+          Descrição
+          <textarea id="bug-description-input" data-testid="bug-description-input" rows="4"></textarea>
+        </label>
+        <div class="form-row">
+          <label>
+            Severidade
+            <select id="bug-severity-select" data-testid="bug-severity-select">
+              <option value="baixa">Baixa</option>
+              <option value="media" selected>Média</option>
+              <option value="alta">Alta</option>
+              <option value="critica">Crítica</option>
+            </select>
+          </label>
+          <label>
+            Prioridade
+            <select id="bug-priority-select" data-testid="bug-priority-select">
+              <option value="baixa">Baixa</option>
+              <option value="media" selected>Média</option>
+              <option value="alta">Alta</option>
+            </select>
+          </label>
+          <label>
+            Ambiente
+            <select id="bug-environment-select" data-testid="bug-environment-select">
+              <option value="desenvolvimento">Desenvolvimento</option>
+              <option value="homologacao" selected>Homologação</option>
+              <option value="producao">Produção</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          Responsável
+          <input type="text" id="bug-assignee-input" data-testid="bug-assignee-input" placeholder="Ex.: Maria Silva" />
+        </label>
+        <label>
+          Evidências (links, prints, logs...)
+          <textarea id="bug-evidence-input" data-testid="bug-evidence-input" rows="3"></textarea>
+        </label>
+        <p id="form-error" data-testid="form-error" class="form-error" hidden></p>
+        <div class="form-actions">
+          <button type="button" id="cancel-form" data-testid="cancel-form" class="btn">Cancelar</button>
+          <button type="submit" id="save-bug-button" data-testid="save-bug-button" class="btn btn-primary">Salvar bug</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+
+# Banco de dados local
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# Playwright
+test-results/
+playwright-report/
+playwright/.cache/
+
+.env
