@@ -111,7 +111,7 @@ async function loadBugs() {
 }
 
 function formatDateTime(isoUtc) {
-  // O SQLite grava em UTC no formato "YYYY-MM-DD HH:MM:SS".
+  // A API devolve as datas em UTC no formato "YYYY-MM-DD HH:MM:SS".
   const date = new Date(isoUtc.replace(" ", "T") + "Z");
   return date.toLocaleString("pt-BR");
 }

@@ -1,4 +1,5 @@
-import { db } from "./db.js";
+import type { Pool, PoolClient } from "pg";
+import { pool } from "./db.js";
 import {
   BUG_STATUSES,
   ENVIRONMENTS,
@@ -58,33 +59,83 @@ export function validateBugInput(body: unknown): BugInput {
   };
 }
 
-function addHistory(bugId: number, action: BugHistoryEntry["action"], description: string): void {
-  db.prepare("INSERT INTO bug_history (bug_id, action, description) VALUES (?, ?, ?)").run(
-    bugId,
-    action,
-    description,
+type Executor = Pool | PoolClient;
+
+/** Linha crua do PostgreSQL: TIMESTAMPTZ volta como Date do driver `pg`. */
+interface BugRow extends Omit<Bug, "created_at" | "updated_at"> {
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface BugHistoryRow extends Omit<BugHistoryEntry, "created_at"> {
+  created_at: Date;
+}
+
+/** Formata como "YYYY-MM-DD HH:MM:SS" em UTC, o formato que a API sempre expôs. */
+function formatTimestamp(date: Date): string {
+  return date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+function toBug(row: BugRow): Bug {
+  return {
+    ...row,
+    created_at: formatTimestamp(row.created_at),
+    updated_at: formatTimestamp(row.updated_at),
+  };
+}
+
+function toHistoryEntry(row: BugHistoryRow): BugHistoryEntry {
+  return { ...row, created_at: formatTimestamp(row.created_at) };
+}
+
+async function addHistory(
+  executor: Executor,
+  bugId: number,
+  action: BugHistoryEntry["action"],
+  description: string,
+): Promise<void> {
+  await executor.query(
+    "INSERT INTO bug_history (bug_id, action, description) VALUES ($1, $2, $3)",
+    [bugId, action, description],
   );
 }
 
-export function createBug(input: BugInput): Bug {
-  const result = db
-    .prepare(
-      `INSERT INTO bugs (title, description, severity, priority, environment, assignee, evidence)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      input.title,
-      input.description ?? "",
-      input.severity,
-      input.priority,
-      input.environment,
-      input.assignee ?? "",
-      input.evidence ?? "",
-    );
+/** Executa `fn` dentro de uma transação, com rollback em caso de erro. */
+async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
-  const bug = getBug(Number(result.lastInsertRowid));
-  addHistory(bug.id, "criacao", `Bug criado com status "${STATUS_LABELS[bug.status]}".`);
-  return bug;
+export async function createBug(input: BugInput): Promise<Bug> {
+  return withTransaction(async (client) => {
+    const { rows } = await client.query<BugRow>(
+      `INSERT INTO bugs (title, description, severity, priority, environment, assignee, evidence)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        input.title,
+        input.description ?? "",
+        input.severity,
+        input.priority,
+        input.environment,
+        input.assignee ?? "",
+        input.evidence ?? "",
+      ],
+    );
+    const bug = toBug(rows[0]);
+    await addHistory(client, bug.id, "criacao", `Bug criado com status "${STATUS_LABELS[bug.status]}".`);
+    return bug;
+  });
 }
 
 export interface BugFilters {
@@ -96,55 +147,60 @@ export interface BugFilters {
   q?: string;
 }
 
-export function listBugs(filters: BugFilters): Bug[] {
+export async function listBugs(filters: BugFilters): Promise<Bug[]> {
   const conditions: string[] = [];
   const params: string[] = [];
 
+  const addCondition = (column: string, value: string) => {
+    params.push(value);
+    conditions.push(`${column} = $${params.length}`);
+  };
+
   if (filters.status && isOneOf(filters.status, BUG_STATUSES)) {
-    conditions.push("status = ?");
-    params.push(filters.status);
+    addCondition("status", filters.status);
   }
   if (filters.severity && isOneOf(filters.severity, SEVERITIES)) {
-    conditions.push("severity = ?");
-    params.push(filters.severity);
+    addCondition("severity", filters.severity);
   }
   if (filters.priority && isOneOf(filters.priority, PRIORITIES)) {
-    conditions.push("priority = ?");
-    params.push(filters.priority);
+    addCondition("priority", filters.priority);
   }
   if (filters.environment && isOneOf(filters.environment, ENVIRONMENTS)) {
-    conditions.push("environment = ?");
-    params.push(filters.environment);
+    addCondition("environment", filters.environment);
   }
   if (filters.assignee) {
-    conditions.push("assignee = ?");
-    params.push(filters.assignee);
+    addCondition("assignee", filters.assignee);
   }
   if (filters.q) {
-    conditions.push("(title LIKE ? OR description LIKE ?)");
+    // ILIKE: busca sem diferenciar maiúsculas/minúsculas.
     const term = `%${filters.q}%`;
     params.push(term, term);
+    conditions.push(`(title ILIKE $${params.length - 1} OR description ILIKE $${params.length})`);
   }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-  return db
-    .prepare(`SELECT * FROM bugs ${where} ORDER BY created_at DESC, id DESC`)
-    .all(...params) as unknown as Bug[];
+  const { rows } = await pool.query<BugRow>(
+    `SELECT * FROM bugs ${where} ORDER BY created_at DESC, id DESC`,
+    params,
+  );
+  return rows.map(toBug);
 }
 
-export function getBug(id: number): Bug {
-  const bug = db.prepare("SELECT * FROM bugs WHERE id = ?").get(id) as unknown as Bug | undefined;
-  if (!bug) {
+export async function getBug(id: number, executor: Executor = pool): Promise<Bug> {
+  const { rows } = await executor.query<BugRow>("SELECT * FROM bugs WHERE id = $1", [id]);
+  if (rows.length === 0) {
     throw new NotFoundError(`Bug #${id} não encontrado.`);
   }
-  return bug;
+  return toBug(rows[0]);
 }
 
-export function getBugHistory(id: number): BugHistoryEntry[] {
-  getBug(id); // garante 404 se o bug não existir
-  return db
-    .prepare("SELECT * FROM bug_history WHERE bug_id = ? ORDER BY created_at ASC, id ASC")
-    .all(id) as unknown as BugHistoryEntry[];
+export async function getBugHistory(id: number): Promise<BugHistoryEntry[]> {
+  await getBug(id); // garante 404 se o bug não existir
+  const { rows } = await pool.query<BugHistoryRow>(
+    "SELECT * FROM bug_history WHERE bug_id = $1 ORDER BY created_at ASC, id ASC",
+    [id],
+  );
+  return rows.map(toHistoryEntry);
 }
 
 const FIELD_LABELS: Record<keyof BugInput, string> = {
@@ -164,71 +220,81 @@ function displayValue(field: keyof BugInput, value: string): string {
   return value || "(vazio)";
 }
 
-export function updateBug(id: number, input: BugInput): Bug {
-  const current = getBug(id);
+export async function updateBug(id: number, input: BugInput): Promise<Bug> {
+  return withTransaction(async (client) => {
+    const current = await getBug(id, client);
 
-  const changes: string[] = [];
-  (Object.keys(FIELD_LABELS) as (keyof BugInput)[]).forEach((field) => {
-    const oldValue = String(current[field] ?? "");
-    const newValue = String(input[field] ?? "");
-    if (oldValue !== newValue) {
-      changes.push(
-        `${FIELD_LABELS[field]}: "${displayValue(field, oldValue)}" → "${displayValue(field, newValue)}"`,
-      );
+    const changes: string[] = [];
+    (Object.keys(FIELD_LABELS) as (keyof BugInput)[]).forEach((field) => {
+      const oldValue = String(current[field] ?? "");
+      const newValue = String(input[field] ?? "");
+      if (oldValue !== newValue) {
+        changes.push(
+          `${FIELD_LABELS[field]}: "${displayValue(field, oldValue)}" → "${displayValue(field, newValue)}"`,
+        );
+      }
+    });
+
+    const { rows } = await client.query<BugRow>(
+      `UPDATE bugs
+       SET title = $1, description = $2, severity = $3, priority = $4, environment = $5,
+           assignee = $6, evidence = $7, updated_at = now()
+       WHERE id = $8
+       RETURNING *`,
+      [
+        input.title,
+        input.description ?? "",
+        input.severity,
+        input.priority,
+        input.environment,
+        input.assignee ?? "",
+        input.evidence ?? "",
+        id,
+      ],
+    );
+
+    if (changes.length > 0) {
+      await addHistory(client, id, "edicao", `Bug editado. ${changes.join("; ")}.`);
     }
+
+    return toBug(rows[0]);
   });
-
-  db.prepare(
-    `UPDATE bugs
-     SET title = ?, description = ?, severity = ?, priority = ?, environment = ?,
-         assignee = ?, evidence = ?, updated_at = datetime('now')
-     WHERE id = ?`,
-  ).run(
-    input.title,
-    input.description ?? "",
-    input.severity,
-    input.priority,
-    input.environment,
-    input.assignee ?? "",
-    input.evidence ?? "",
-    id,
-  );
-
-  if (changes.length > 0) {
-    addHistory(id, "edicao", `Bug editado. ${changes.join("; ")}.`);
-  }
-
-  return getBug(id);
 }
 
-export function changeBugStatus(id: number, newStatus: unknown): Bug {
+export async function changeBugStatus(id: number, newStatus: unknown): Promise<Bug> {
   if (!isOneOf(newStatus, BUG_STATUSES)) {
     throw new ValidationError(`Status inválido. Valores aceitos: ${BUG_STATUSES.join(", ")}.`);
   }
 
-  const bug = getBug(id);
-  const allowed = STATUS_TRANSITIONS[bug.status];
+  return withTransaction(async (client) => {
+    const bug = await getBug(id, client);
+    const allowed = STATUS_TRANSITIONS[bug.status];
 
-  if (!allowed.includes(newStatus as BugStatus)) {
-    const allowedLabels = allowed.map((s) => STATUS_LABELS[s]).join(", ") || "nenhuma (status final)";
-    throw new ValidationError(
-      `Transição inválida: de "${STATUS_LABELS[bug.status]}" não é possível ir para "${STATUS_LABELS[newStatus as BugStatus]}". Transições permitidas: ${allowedLabels}.`,
+    if (!allowed.includes(newStatus as BugStatus)) {
+      const allowedLabels = allowed.map((s) => STATUS_LABELS[s]).join(", ") || "nenhuma (status final)";
+      throw new ValidationError(
+        `Transição inválida: de "${STATUS_LABELS[bug.status]}" não é possível ir para "${STATUS_LABELS[newStatus as BugStatus]}". Transições permitidas: ${allowedLabels}.`,
+      );
+    }
+
+    const { rows } = await client.query<BugRow>(
+      "UPDATE bugs SET status = $1, updated_at = now() WHERE id = $2 RETURNING *",
+      [newStatus, id],
     );
-  }
+    await addHistory(
+      client,
+      id,
+      "status",
+      `Status alterado de "${STATUS_LABELS[bug.status]}" para "${STATUS_LABELS[newStatus as BugStatus]}".`,
+    );
 
-  db.prepare("UPDATE bugs SET status = ?, updated_at = datetime('now') WHERE id = ?").run(newStatus, id);
-  addHistory(
-    id,
-    "status",
-    `Status alterado de "${STATUS_LABELS[bug.status]}" para "${STATUS_LABELS[newStatus as BugStatus]}".`,
-  );
-
-  return getBug(id);
+    return toBug(rows[0]);
+  });
 }
 
-export function listAssignees(): string[] {
-  const rows = db
-    .prepare("SELECT DISTINCT assignee FROM bugs WHERE assignee <> '' ORDER BY assignee ASC")
-    .all() as unknown as { assignee: string }[];
+export async function listAssignees(): Promise<string[]> {
+  const { rows } = await pool.query<{ assignee: string }>(
+    "SELECT DISTINCT assignee FROM bugs WHERE assignee <> '' ORDER BY assignee ASC",
+  );
   return rows.map((row) => row.assignee);
 }

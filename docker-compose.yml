@@ -1,0 +1,29 @@
+# PostgreSQL para desenvolvimento local do Bug Tracker.
+# Suba com: docker compose up -d
+# Os valores abaixo combinam com o DATABASE_URL padrão da aplicação
+# (postgres://bug_tracker:bug_tracker@localhost:5432/bug_tracker),
+# então não é preciso configurar nada para rodar localmente.
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: bug-tracker-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bug_tracker
+      POSTGRES_PASSWORD: bug_tracker
+      POSTGRES_DB: bug_tracker
+    ports:
+      - "5432:5432"
+    volumes:
+      - bug-tracker-data:/var/lib/postgresql/data
+      # Cria também o banco usado pelos testes E2E (só roda na primeira
+      # inicialização do volume).
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bug_tracker -d bug_tracker"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  bug-tracker-data:
